@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 export type AttributeKey = 'forca' | 'agilidade' | 'intelecto' | 'presenca' | 'vigor';
 
@@ -88,12 +88,43 @@ export function AttributeWheel({
   centerLabel = 'ATRIBUTOS',
 }: AttributeWheelProps) {
   const [editingKey, setEditingKey] = useState<AttributeKey | null>(null);
+  const [draftValue, setDraftValue] = useState('');
+  const cancelledRef = useRef(false);
+
+  function startEditing(key: AttributeKey, currentValue: number) {
+    if (!onChange || editingKey === key) return;
+    cancelledRef.current = false;
+    setDraftValue(String(currentValue));
+    setEditingKey(key);
+  }
+
+  function commitEditing(key: AttributeKey) {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      setEditingKey(null);
+      return;
+    }
+
+    const trimmed = draftValue.trim();
+    if (trimmed !== '' && onChange) {
+      const parsed = Number(trimmed);
+      if (!Number.isNaN(parsed)) {
+        onChange(key, parsed);
+      }
+    }
+    setEditingKey(null);
+  }
+
+  function cancelEditing() {
+    cancelledRef.current = true;
+    setEditingKey(null);
+  }
 
   return (
-    <div className="relative mx-auto w-full max-w-[360px] select-none">
+    <div className="mx-auto w-full max-w-[360px] select-none">
       <svg
         viewBox="0 0 360 360"
-        className="h-auto w-full overflow-visible"
+        className="block h-auto w-full"
         role="group"
         aria-label={centerLabel}
       >
@@ -152,13 +183,33 @@ export function AttributeWheel({
         {/* Nós de atributo */}
         {NODES.map((node) => {
           const val = values[node.key];
+          const isEditing = editingKey === node.key;
+          const editable = Boolean(onChange);
+
           return (
-            <g key={node.key}>
+            <g
+              key={node.key}
+              className={editable ? 'group cursor-pointer focus:outline-none' : undefined}
+              role={editable ? 'button' : undefined}
+              tabIndex={editable ? 0 : undefined}
+              aria-label={editable ? `Editar ${node.fullLabel}` : `${node.fullLabel}: ${val}`}
+              onClick={editable ? () => startEditing(node.key, val) : undefined}
+              onKeyDown={
+                editable && !isEditing
+                  ? (e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        startEditing(node.key, val);
+                      }
+                    }
+                  : undefined
+              }
+            >
               {/* Anel externo de glifos */}
               <text
                 fill="#c084fc"
                 opacity="0.55"
-                className="text-[8.5px] tracking-[0.35em]"
+                className="pointer-events-none text-[8.5px] tracking-[0.35em]"
               >
                 <textPath href={`#${node.arcId}`} startOffset="50%" textAnchor="middle">
                   {node.glyphs}
@@ -181,23 +232,63 @@ export function AttributeWheel({
                 cy={node.cy}
                 r={40}
                 fill="#121216"
-                stroke="#a855f7"
+                stroke={isEditing ? '#d8b4fe' : '#a855f7'}
                 strokeWidth="2"
+                className={
+                  editable
+                    ? 'transition-colors group-hover:fill-[#1d1729] group-hover:stroke-purple-300'
+                    : undefined
+                }
               />
 
-              <text
-                x={node.cx}
-                y={node.cy - 12}
-                textAnchor="middle"
-                className="fill-white text-[18px] font-extrabold"
-              >
-                {val}
-              </text>
+              {/* Valor numérico (ou input travado exatamente no mesmo lugar) */}
+              {isEditing ? (
+                <foreignObject
+                  x={node.cx - 28}
+                  y={node.cy - 32}
+                  width={56}
+                  height={28}
+                >
+                  <div className="flex h-full w-full items-center justify-center">
+                    <input
+                      type="number"
+                      autoFocus
+                      value={draftValue}
+                      onChange={(e) => setDraftValue(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onBlur={() => commitEditing(node.key)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitEditing(node.key);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          cancelEditing();
+                        }
+                      }}
+                      style={{ appearance: 'textfield' }}
+                      className="h-full w-full rounded border border-purple-400 bg-zinc-950 p-0 text-center text-[16px] font-extrabold leading-none text-white focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    />
+                  </div>
+                </foreignObject>
+              ) : (
+                <text
+                  x={node.cx}
+                  y={node.cy - 12}
+                  textAnchor="middle"
+                  className="pointer-events-none fill-white text-[18px] font-extrabold"
+                >
+                  {val}
+                </text>
+              )}
+
               <text
                 x={node.cx}
                 y={node.cy + 4}
                 textAnchor="middle"
-                className="fill-zinc-400 text-[7px] font-semibold tracking-wider"
+                className="pointer-events-none fill-zinc-400 text-[7px] font-semibold tracking-wider"
               >
                 {node.fullLabel}
               </text>
@@ -205,7 +296,7 @@ export function AttributeWheel({
                 x={node.cx}
                 y={node.cy + 20}
                 textAnchor="middle"
-                className="fill-purple-400 text-[11px] font-bold tracking-widest"
+                className="pointer-events-none fill-purple-400 text-[11px] font-bold tracking-widest"
               >
                 {node.shortLabel}
               </text>
@@ -213,50 +304,8 @@ export function AttributeWheel({
           );
         })}
       </svg>
-
-      {/* Camada de edição rápida por clique sobre cada círculo */}
-      {onChange && (
-        <div className="pointer-events-none absolute inset-0">
-          {NODES.map((node) => {
-            const leftPct = (node.cx / 360) * 100;
-            const topPct = (node.cy / 360) * 100;
-            const isEditing = editingKey === node.key;
-
-            return (
-              <div
-                key={`edit-${node.key}`}
-                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                className="pointer-events-auto -translate-x-1/2 -translate-y-1/2"
-              >
-                {isEditing ? (
-                  <input
-                    type="number"
-                    autoFocus
-                    defaultValue={values[node.key]}
-                    onBlur={(e) => {
-                      const parsed = Number(e.target.value);
-                      if (!Number.isNaN(parsed)) onChange(node.key, parsed);
-                      setEditingKey(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      if (e.key === 'Escape') setEditingKey(null);
-                    }}
-                    className="h-9 w-12 rounded border border-purple-400 bg-zinc-950 text-center text-sm font-bold text-white focus:outline-none"
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setEditingKey(node.key)}
-                    aria-label={`Editar ${node.fullLabel}`}
-                    className="h-20 w-20 rounded-full opacity-0 focus:opacity-15 focus:bg-purple-500"
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }
+
+export default AttributeWheel;

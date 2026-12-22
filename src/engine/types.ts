@@ -122,6 +122,6 @@ export interface SheetManualDraft {
     maxPv: ModeField<number>;
     maxPe: ModeField<number>;
     maxSan: ModeField<number>;
-    piOrPg: ModeField<number>;
+    extra: ModeField<number>;
   };
 }

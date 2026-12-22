@@ -15,6 +15,7 @@ interface CharactersHubPageProps {
   onBackLanding: () => void;
   onCreateNew: () => void;
   onOpenSheet: (id: string) => void;
+  onDeleteCharacter: (id: string) => void;
 }
 
 export function CharactersHubPage({
@@ -22,6 +23,7 @@ export function CharactersHubPage({
   onBackLanding,
   onCreateNew,
   onOpenSheet,
+  onDeleteCharacter,
 }: CharactersHubPageProps) {
   const [search, setSearch] = useState('');
 
@@ -104,15 +106,24 @@ export function CharactersHubPage({
                   )}
                 </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-zinc-800/80 pt-3">
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
                   <span className="text-xs font-semibold text-zinc-400">NEX {char.nex}%</span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenSheet(char.id)}
-                    className="rounded border border-purple-500/80 bg-purple-600/20 px-3 py-1 text-xs font-semibold text-purple-200 hover:bg-purple-600 hover:text-white"
-                  >
-                    Abrir Ficha
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCharacter(char.id)}
+                      className="rounded border border-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-400 transition-colors hover:border-red-500/60 hover:bg-red-950/30 hover:text-red-300"
+                    >
+                      Excluir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenSheet(char.id)}
+                      className="rounded border border-purple-500/80 bg-purple-600/20 px-3 py-1 text-xs font-semibold text-purple-200 hover:bg-purple-600 hover:text-white"
+                    >
+                      Abrir Ficha
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}

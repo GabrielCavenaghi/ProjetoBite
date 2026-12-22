@@ -138,7 +138,7 @@ export const CHARACTER_MOCK: CharacterMock = {
     {
       id: 'hab-2',
       title: 'Infusão Celestial',
-      subtitle: 'Habilidade Beta • Custo: 1 PI',
+      subtitle: 'Habilidade Beta • Custo: 1 extra',
       description:
         'Conjuração: Ação de Movimento • **Ouro**: ×0,33 PV Atual / ×0,33 RD • **Prata**: ×1,00 PV Atual / ×1,00 RD[cite: 17].',
     },

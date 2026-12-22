@@ -25,7 +25,7 @@ export function LandingPage({
       <header className="sticky top-0 z-30 flex w-full items-center justify-between border-b border-zinc-800 bg-zinc-950/95 px-6 py-3 backdrop-blur">
         <div className="flex items-center gap-3">
           <span className="rounded border border-purple-500/60 bg-purple-950/40 px-2 py-0.5 text-xs font-extrabold tracking-widest text-purple-300">
-            C.R.I.S.
+            B.I.T.E.
           </span>
           <span className="text-sm font-bold tracking-wider text-white">ARMAGEDOM</span>
         </div>
@@ -99,7 +99,7 @@ export function LandingPage({
               completas.
             </p>
             <p className="text-zinc-400">
-              Base reservada para Grau, NEX, LP, DT, DF, RD e PI sem sobrescrita automática.
+              Base reservada para Grau, NEX, LP, DT, DF, RD e extra sem sobrescrita automática.
             </p>
           </div>
         </section>

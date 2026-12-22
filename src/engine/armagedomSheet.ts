@@ -85,7 +85,7 @@ export function createManualSheetDraft(
       maxPv: makeManual(20),
       maxPe: makeManual(10),
       maxSan: makeManual(20),
-      piOrPg: makeManual(0),
+      extra: makeManual(0),
     },
   };
 }

@@ -1,5 +1,6 @@
 import type { AttributeKey } from '../components/AttributeWheel';
 import type { CharacterMock } from '../mocks/characterMock';
+import type { DiceRollResult } from '../utils/dice';
 
 export const STORAGE_KEY = 'armagedom_characters_v1';
 
@@ -50,6 +51,10 @@ export interface NewEntryPayload {
   subtitle: string;
   damage: string;
   crit: string;
+  attackFormula?: string;
+  critMargin?: string;
+  critMultiplier?: string;
+  ritualFormula?: string;
   spaces: string;
   desc: string;
 }
@@ -78,4 +83,22 @@ export interface StoredCharacter {
   id: string;
   sheet: CharacterMock;
   armagedom?: ArmagedomExtras;
+}
+
+export interface RollPopupEntry {
+  id: string;
+  kind: 'attack' | 'ritual' | 'free';
+  title: string;
+  subtitle?: string;
+  attackTotal?: number;
+  naturalDie?: number | null;
+  isCrit?: boolean;
+  critMargin?: number;
+  critMultiplier?: number;
+  baseDamage?: number;
+  damageTotal: number;
+  attackRoll?: DiceRollResult;
+  damageRoll: DiceRollResult;
+  error?: string;
+  timestamp: number;
 }

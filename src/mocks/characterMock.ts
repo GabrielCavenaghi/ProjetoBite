@@ -36,13 +36,16 @@ export interface CharacterMock {
     trainingBonus: number;
     otherBonus: number;
   }[];
-  attacks: {
-    id: string;
-    name: string;
-    damage: string;
-    crit: string;
-    details: string;
-  }[];
+    attacks: {
+      id: string;
+      name: string;
+      damage: string;
+      crit: string;
+      details: string;
+      attackFormula?: string;
+      critMargin?: number;
+      critMultiplier?: number;
+    }[];
   abilities: {
     id: string;
     title: string;
@@ -54,6 +57,7 @@ export interface CharacterMock {
     title: string;
     subtitle: string;
     description: string;
+    versions?: RitualVersion[];
   }[];
   inventory: {
     id: string;
@@ -69,6 +73,12 @@ export interface CharacterMock {
     history: string;
     goal: string;
   };
+}
+
+export interface RitualVersion {
+  id: string;
+  label: string;
+  formula: string;
 }
 
 export const CHARACTER_MOCK: CharacterMock = {

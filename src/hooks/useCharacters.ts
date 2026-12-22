@@ -10,6 +10,7 @@ import {
   type StoredCharacter,
 } from '../types/sheet';
 import { loadInitialCharacters, saveCharacters } from '../utils/sheetHelpers';
+import { formatCritLabel, parseCritConfig} from '../utils/dice'
 
 export function useCharacters() {
   const [records, setRecords] = useState<StoredCharacter[]>(
@@ -220,32 +221,51 @@ export function useCharacters() {
         ],
       }));
     } else if (type === 'ritual') {
-      updateActiveSheet((prev) => ({
-        ...prev,
-        rituals: [
-          ...prev.rituals,
+  const firstFormula = (payload.ritualFormula ?? '').trim();
+  updateActiveSheet((prev) => ({
+    ...prev,
+    rituals: [
+      ...prev.rituals,
+      {
+        id: `rit-${Date.now()}`,
+        title,
+        subtitle: payload.subtitle.trim() || `DT ${currentDt}`,
+        description: desc,
+        versions: [
           {
-            id: `rit-${Date.now()}`,
-            title,
-            subtitle: payload.subtitle.trim() || `DT ${currentDt}`,
-            description: desc,
+            id: `ver-${Date.now()}`,
+            label: 'Base',
+            formula: firstFormula,
           },
         ],
-      }));
-    } else if (type === 'ataque') {
-      updateActiveSheet((prev) => ({
-        ...prev,
-        attacks: [
-          ...prev.attacks,
-          {
-            id: `atk-${Date.now()}`,
-            name: title,
-            damage: payload.damage.trim() || '1d8',
-            crit: payload.crit.trim() || 'x2',
-            details: desc,
-          },
-        ],
-      }));
+      },
+    ],
+  }));
+        } else if (type === 'ataque') {
+        const marginNum = payload.critMargin?.trim()
+            ? Number(payload.critMargin.replace(',', '.'))
+            : undefined;
+        const multNum = payload.critMultiplier?.trim()
+            ? Number(payload.critMultiplier.replace(',', '.'))
+            : undefined;
+        const critCfg = parseCritConfig(payload.crit, marginNum, multNum);
+
+        updateActiveSheet((prev) => ({
+            ...prev,
+            attacks: [
+            ...prev.attacks,
+            {
+                id: `atk-${Date.now()}`,
+                name: title,
+                damage: payload.damage.trim() || '1d8',
+                crit: formatCritLabel(critCfg),
+                critMargin: critCfg.multiplier > 1 ? critCfg.margin : 20,
+                critMultiplier: critCfg.multiplier,
+                attackFormula: (payload.attackFormula ?? '').trim() || '1d20',
+                details: desc,
+            },
+            ],
+        }));
     } else if (type === 'item') {
       updateActiveSheet((prev) => ({
         ...prev,

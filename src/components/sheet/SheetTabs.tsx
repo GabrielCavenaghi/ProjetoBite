@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import type { CharacterMock } from '../../mocks/characterMock';
 import { INPUT_CLASS, LABEL_CLASS } from '../../types/sheet';
 import { AccordionCard } from '../AccordionCard';
 import { RichTextDescription } from '../RichTextDescription';
+import type { CharacterMock, RitualVersion } from '../../mocks/characterMock';
+import { formatCritLabel, parseCritConfig } from '../../utils/dice';
 
 interface TabCommonProps {
   char: CharacterMock;
@@ -47,14 +48,29 @@ function TabFilterBar({
   );
 }
 
+interface CombateTabProps extends FilterableTabProps {
+  onRollAttack: (attack: CharacterMock['attacks'][number]) => void;
+  onRollFree: (expression: string) => string | null;
+}
+
 export function CombateTab({
   char,
   editMode,
   onUpdateSheet,
   onOpenNew,
-}: FilterableTabProps) {
+  onRollAttack,
+  onRollFree,
+}: CombateTabProps) {
   const [filter, setFilter] = useState('');
+  const [freeFormula, setFreeFormula] = useState('');
+  const [freeError, setFreeError] = useState<string | null>(null);
   const query = filter.trim().toLowerCase();
+
+  function handleFreeRoll(e: React.FormEvent) {
+    e.preventDefault();
+    const err = onRollFree(freeFormula);
+    setFreeError(err);
+  }
 
   return (
     <div className="space-y-2.5">
@@ -65,108 +81,228 @@ export function CombateTab({
         onNew={onOpenNew}
         newLabel="Novo Ataque"
       />
+
+      {/* Barra de rolagem livre no topo da aba (estilo C.R.I.S.) */}
+      <form onSubmit={handleFreeRoll} className="mb-3 space-y-1">
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={freeFormula}
+            onChange={(e) => {
+              setFreeFormula(e.target.value);
+              if (freeError) setFreeError(null);
+            }}
+            placeholder="Rolar dados (ex.: (8000d8+8000)*(2d4))"
+            className="min-w-0 flex-1 border-b border-zinc-700 bg-transparent px-1 py-1.5 font-mono text-sm text-zinc-100 placeholder:font-sans placeholder:text-zinc-500 focus:border-purple-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 transition-colors hover:border-purple-500 hover:text-white"
+          >
+            Rolar
+          </button>
+        </div>
+        {freeError && (
+          <p className="text-[11px] font-medium text-red-400">{freeError}</p>
+        )}
+      </form>
+
       {char.attacks
         .filter((a) => a.name.toLowerCase().includes(query))
-        .map((atk) =>
-          editMode ? (
-            <div
-              key={atk.id}
-              className="space-y-2 rounded-md border border-purple-500/40 bg-[#18181b] p-3"
-            >
-              <div className="flex items-end gap-2">
-                <label className="min-w-0 flex-1 space-y-0.5">
-                  <span className={LABEL_CLASS}>Nome</span>
-                  <input
-                    type="text"
-                    value={atk.name}
+        .map((atk) => {
+          const critCfg = parseCritConfig(
+            atk.crit,
+            atk.critMargin,
+            atk.critMultiplier
+          );
+
+          if (editMode) {
+            return (
+              <div
+                key={atk.id}
+                className="space-y-2 rounded-md border border-purple-500/40 bg-[#18181b] p-3"
+              >
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="min-w-[160px] flex-1 space-y-0.5">
+                    <span className={LABEL_CLASS}>Nome</span>
+                    <input
+                      type="text"
+                      value={atk.name}
+                      onChange={(e) =>
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          attacks: prev.attacks.map((a) =>
+                            a.id === atk.id ? { ...a, name: e.target.value } : a
+                          ),
+                        }))
+                      }
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <label className="w-32 space-y-0.5">
+                    <span className={LABEL_CLASS}>Teste de Ataque</span>
+                    <input
+                      type="text"
+                      value={atk.attackFormula ?? '1d20'}
+                      placeholder="Ex.: 1d20+10"
+                      onChange={(e) =>
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          attacks: prev.attacks.map((a) =>
+                            a.id === atk.id
+                              ? { ...a, attackFormula: e.target.value }
+                              : a
+                          ),
+                        }))
+                      }
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </label>
+                  <label className="w-36 space-y-0.5">
+                    <span className={LABEL_CLASS}>Dano</span>
+                    <input
+                      type="text"
+                      value={atk.damage}
+                      placeholder="Ex.: 2d12+10"
+                      onChange={(e) =>
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          attacks: prev.attacks.map((a) =>
+                            a.id === atk.id
+                              ? { ...a, damage: e.target.value }
+                              : a
+                          ),
+                        }))
+                      }
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </label>
+                  <label className="w-20 space-y-0.5">
+                    <span className={LABEL_CLASS}>Margem</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={critCfg.margin}
+                      onChange={(e) => {
+                        const nextMargin = Math.max(
+                          1,
+                          Number(e.target.value) || 20
+                        );
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          attacks: prev.attacks.map((a) =>
+                            a.id === atk.id
+                              ? {
+                                  ...a,
+                                  critMargin: nextMargin,
+                                  critMultiplier: critCfg.multiplier,
+                                  crit: formatCritLabel({
+                                    margin: nextMargin,
+                                    multiplier: critCfg.multiplier,
+                                  }),
+                                }
+                              : a
+                          ),
+                        }));
+                      }}
+                      className={`${INPUT_CLASS} text-center font-mono`}
+                    />
+                  </label>
+                  <label className="w-20 space-y-0.5">
+                    <span className={LABEL_CLASS}>Mult. Crít.</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step="0.5"
+                      value={critCfg.multiplier}
+                      onChange={(e) => {
+                        const nextMult = Math.max(
+                          1,
+                          Number(e.target.value) || 1
+                        );
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          attacks: prev.attacks.map((a) =>
+                            a.id === atk.id
+                              ? {
+                                  ...a,
+                                  critMargin: critCfg.margin,
+                                  critMultiplier: nextMult,
+                                  crit: formatCritLabel({
+                                    margin: critCfg.margin,
+                                    multiplier: nextMult,
+                                  }),
+                                }
+                              : a
+                          ),
+                        }));
+                      }}
+                      className={`${INPUT_CLASS} text-center font-mono`}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSheet((prev) => ({
+                        ...prev,
+                        attacks: prev.attacks.filter((a) => a.id !== atk.id),
+                      }))
+                    }
+                    className="rounded border border-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-400 hover:border-red-500/60 hover:text-red-400"
+                  >
+                    Excluir
+                  </button>
+                </div>
+                <label className="block space-y-0.5">
+                  <span className={LABEL_CLASS}>
+                    Detalhes (**negrito** fica roxo)
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={atk.details}
                     onChange={(e) =>
                       onUpdateSheet((prev) => ({
                         ...prev,
                         attacks: prev.attacks.map((a) =>
-                          a.id === atk.id ? { ...a, name: e.target.value } : a
+                          a.id === atk.id
+                            ? { ...a, details: e.target.value }
+                            : a
                         ),
                       }))
                     }
                     className={INPUT_CLASS}
                   />
                 </label>
-                <label className="w-28 space-y-0.5">
-                  <span className={LABEL_CLASS}>Dano</span>
-                  <input
-                    type="text"
-                    value={atk.damage}
-                    onChange={(e) =>
-                      onUpdateSheet((prev) => ({
-                        ...prev,
-                        attacks: prev.attacks.map((a) =>
-                          a.id === atk.id ? { ...a, damage: e.target.value } : a
-                        ),
-                      }))
-                    }
-                    className={INPUT_CLASS}
-                  />
-                </label>
-                <label className="w-20 space-y-0.5">
-                  <span className={LABEL_CLASS}>Crítico</span>
-                  <input
-                    type="text"
-                    value={atk.crit}
-                    onChange={(e) =>
-                      onUpdateSheet((prev) => ({
-                        ...prev,
-                        attacks: prev.attacks.map((a) =>
-                          a.id === atk.id ? { ...a, crit: e.target.value } : a
-                        ),
-                      }))
-                    }
-                    className={INPUT_CLASS}
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSheet((prev) => ({
-                      ...prev,
-                      attacks: prev.attacks.filter((a) => a.id !== atk.id),
-                    }))
-                  }
-                  className="rounded border border-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-400 hover:border-red-500/60 hover:text-red-400"
-                >
-                  Excluir
-                </button>
               </div>
-              <label className="block space-y-0.5">
-                <span className={LABEL_CLASS}>
-                  Detalhes (**negrito** fica roxo)
-                </span>
-                <textarea
-                  rows={3}
-                  value={atk.details}
-                  onChange={(e) =>
-                    onUpdateSheet((prev) => ({
-                      ...prev,
-                      attacks: prev.attacks.map((a) =>
-                        a.id === atk.id ? { ...a, details: e.target.value } : a
-                      ),
-                    }))
-                  }
-                  className={INPUT_CLASS}
-                />
-              </label>
-            </div>
-          ) : (
+            );
+          }
+
+          return (
             <AccordionCard
               key={atk.id}
               title={atk.name}
               badges={[
                 { label: 'Dano', value: atk.damage },
-                { label: 'Crítico', value: atk.crit },
+                { label: 'Crítico', value: formatCritLabel(critCfg) },
               ]}
+              trailing={
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRollAttack(atk);
+                  }}
+                  className="rounded border border-purple-500/80 bg-purple-600/20 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-purple-200 transition-colors hover:bg-purple-600 hover:text-white"
+                >
+                  Rolar
+                </button>
+              }
             >
               <RichTextDescription text={atk.details} />
             </AccordionCard>
-          )
-        )}
+          );
+        })}
     </div>
   );
 }
@@ -280,14 +416,55 @@ export function HabilidadesTab({
   );
 }
 
+interface RituaisTabProps extends FilterableTabProps {
+  onRollRitual: (ritualTitle: string, version: RitualVersion) => void;
+}
+
+function getRitualVersions(
+  ritual: CharacterMock['rituals'][number]
+): RitualVersion[] {
+  if (ritual.versions && ritual.versions.length > 0) return ritual.versions;
+  return [{ id: `${ritual.id}-v1`, label: 'Base', formula: '' }];
+}
+
 export function RituaisTab({
   char,
   editMode,
   onUpdateSheet,
   onOpenNew,
-}: FilterableTabProps) {
+  onRollRitual,
+}: RituaisTabProps) {
   const [filter, setFilter] = useState('');
+  const [expandedExtras, setExpandedExtras] = useState<Record<string, boolean>>(
+    {}
+  );
   const query = filter.trim().toLowerCase();
+
+  function updateVersions(
+    ritualId: string,
+    updater: (versions: RitualVersion[]) => RitualVersion[]
+  ) {
+    onUpdateSheet((prev) => ({
+      ...prev,
+      rituals: prev.rituals.map((r) => {
+        if (r.id !== ritualId) return r;
+        const base = getRitualVersions(r);
+        return { ...r, versions: updater(base) };
+      }),
+    }));
+  }
+
+  function handleAddVersion(ritualId: string) {
+    updateVersions(ritualId, (prev) => [
+      ...prev,
+      {
+        id: `ver-${Date.now()}-${prev.length + 1}`,
+        label: `Versão ${prev.length + 1}`,
+        formula: '',
+      },
+    ]);
+    setExpandedExtras((prev) => ({ ...prev, [ritualId]: true }));
+  }
 
   return (
     <div className="space-y-2.5">
@@ -300,40 +477,215 @@ export function RituaisTab({
       />
       {char.rituals
         .filter((r) => r.title.toLowerCase().includes(query))
-        .map((rit) =>
-          editMode ? (
-            <div
-              key={rit.id}
-              className="space-y-2 rounded-md border border-purple-500/40 bg-[#18181b] p-3"
-            >
-              <div className="flex items-end gap-2">
-                <label className="min-w-0 flex-1 space-y-0.5">
-                  <span className={LABEL_CLASS}>Título</span>
-                  <input
-                    type="text"
-                    value={rit.title}
-                    onChange={(e) =>
+        .map((rit) => {
+          const versions = getRitualVersions(rit);
+          const primaryVersion = versions[0];
+          const extraVersions = versions.slice(1);
+
+          if (editMode) {
+            const isOpen = expandedExtras[rit.id] ?? false;
+
+            return (
+              <div
+                key={rit.id}
+                className="space-y-2 rounded-md border border-purple-500/40 bg-[#18181b] p-3"
+              >
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="min-w-[160px] flex-1 space-y-0.5">
+                    <span className={LABEL_CLASS}>Título</span>
+                    <input
+                      type="text"
+                      value={rit.title}
+                      onChange={(e) =>
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          rituals: prev.rituals.map((r) =>
+                            r.id === rit.id
+                              ? { ...r, title: e.target.value }
+                              : r
+                          ),
+                        }))
+                      }
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <label className="w-44 space-y-0.5">
+                    <span className={LABEL_CLASS}>Subtítulo / DT / Custo</span>
+                    <input
+                      type="text"
+                      value={rit.subtitle}
+                      onChange={(e) =>
+                        onUpdateSheet((prev) => ({
+                          ...prev,
+                          rituals: prev.rituals.map((r) =>
+                            r.id === rit.id
+                              ? { ...r, subtitle: e.target.value }
+                              : r
+                          ),
+                        }))
+                      }
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
                       onUpdateSheet((prev) => ({
                         ...prev,
-                        rituals: prev.rituals.map((r) =>
-                          r.id === rit.id ? { ...r, title: e.target.value } : r
-                        ),
+                        rituals: prev.rituals.filter((r) => r.id !== rit.id),
                       }))
                     }
-                    className={INPUT_CLASS}
-                  />
-                </label>
-                <label className="w-48 space-y-0.5">
-                  <span className={LABEL_CLASS}>Subtítulo / DT / Custo</span>
-                  <input
-                    type="text"
-                    value={rit.subtitle}
+                    className="rounded border border-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-400 hover:border-red-500/60 hover:text-red-400"
+                  >
+                    Excluir
+                  </button>
+                </div>
+
+                {/* Versão 1 sempre visível + botão + para adicionar versões */}
+                <div className="flex items-end gap-2 rounded border border-zinc-800 bg-zinc-950/60 p-2">
+                  <label className="w-32 space-y-0.5">
+                    <span className={LABEL_CLASS}>Versão 1</span>
+                    <input
+                      type="text"
+                      value={primaryVersion.label}
+                      placeholder="Base"
+                      onChange={(e) =>
+                        updateVersions(rit.id, (list) =>
+                          list.map((v, i) =>
+                            i === 0 ? { ...v, label: e.target.value } : v
+                          )
+                        )
+                      }
+                      className={INPUT_CLASS}
+                    />
+                  </label>
+                  <label className="min-w-0 flex-1 space-y-0.5">
+                    <span className={LABEL_CLASS}>
+                      Fórmula de dados (sem crítico)
+                    </span>
+                    <input
+                      type="text"
+                      value={primaryVersion.formula}
+                      placeholder="Ex.: 10d8 + 10"
+                      onChange={(e) =>
+                        updateVersions(rit.id, (list) =>
+                          list.map((v, i) =>
+                            i === 0 ? { ...v, formula: e.target.value } : v
+                          )
+                        )
+                      }
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleAddVersion(rit.id)}
+                    title="Adicionar nova versão do ritual"
+                    className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded border border-purple-500/80 bg-purple-600/20 text-base font-bold text-purple-200 hover:bg-purple-600 hover:text-white"
+                  >
+                    +
+                  </button>
+                </div>
+
+                {/* Versões extras recolhidas em dropdown */}
+                {extraVersions.length > 0 && (
+                  <div className="rounded border border-zinc-800 bg-zinc-950/40 px-2.5 py-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedExtras((prev) => ({
+                          ...prev,
+                          [rit.id]: !isOpen,
+                        }))
+                      }
+                      className="flex w-full items-center justify-between text-[11px] font-semibold text-purple-300 hover:text-purple-200"
+                    >
+                      <span>
+                        Versões adicionais ({extraVersions.length})
+                      </span>
+                      <span>{isOpen ? '▲' : '▼'}</span>
+                    </button>
+
+                    {isOpen && (
+                      <div className="mt-2 space-y-2 border-t border-zinc-800 pt-2">
+                        {extraVersions.map((ver, extraIdx) => {
+                          const realIdx = extraIdx + 1;
+                          return (
+                            <div
+                              key={ver.id}
+                              className="flex items-end gap-2"
+                            >
+                              <label className="w-32 space-y-0.5">
+                                <span className={LABEL_CLASS}>
+                                  Rótulo
+                                </span>
+                                <input
+                                  type="text"
+                                  value={ver.label}
+                                  placeholder="Ex.: Discente"
+                                  onChange={(e) =>
+                                    updateVersions(rit.id, (list) =>
+                                      list.map((v, i) =>
+                                        i === realIdx
+                                          ? { ...v, label: e.target.value }
+                                          : v
+                                      )
+                                    )
+                                  }
+                                  className={INPUT_CLASS}
+                                />
+                              </label>
+                              <label className="min-w-0 flex-1 space-y-0.5">
+                                <span className={LABEL_CLASS}>Fórmula</span>
+                                <input
+                                  type="text"
+                                  value={ver.formula}
+                                  placeholder="Ex.: 20d10 + 20"
+                                  onChange={(e) =>
+                                    updateVersions(rit.id, (list) =>
+                                      list.map((v, i) =>
+                                        i === realIdx
+                                          ? { ...v, formula: e.target.value }
+                                          : v
+                                      )
+                                    )
+                                  }
+                                  className={`${INPUT_CLASS} font-mono`}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                aria-label={`Remover ${ver.label}`}
+                                onClick={() =>
+                                  updateVersions(rit.id, (list) =>
+                                    list.filter((_, i) => i !== realIdx)
+                                  )
+                                }
+                                className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded border border-zinc-800 text-zinc-500 hover:border-red-500/60 hover:text-red-400"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <label className="block space-y-0.5">
+                  <span className={LABEL_CLASS}>
+                    Descrição (**negrito** fica roxo)
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={rit.description}
                     onChange={(e) =>
                       onUpdateSheet((prev) => ({
                         ...prev,
                         rituals: prev.rituals.map((r) =>
                           r.id === rit.id
-                            ? { ...r, subtitle: e.target.value }
+                            ? { ...r, description: e.target.value }
                             : r
                         ),
                       }))
@@ -341,50 +693,76 @@ export function RituaisTab({
                     className={INPUT_CLASS}
                   />
                 </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSheet((prev) => ({
-                      ...prev,
-                      rituals: prev.rituals.filter((r) => r.id !== rit.id),
-                    }))
-                  }
-                  className="rounded border border-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-400 hover:border-red-500/60 hover:text-red-400"
-                >
-                  Excluir
-                </button>
               </div>
-              <label className="block space-y-0.5">
-                <span className={LABEL_CLASS}>
-                  Descrição (**negrito** fica roxo)
-                </span>
-                <textarea
-                  rows={3}
-                  value={rit.description}
-                  onChange={(e) =>
-                    onUpdateSheet((prev) => ({
-                      ...prev,
-                      rituals: prev.rituals.map((r) =>
-                        r.id === rit.id
-                          ? { ...r, description: e.target.value }
-                          : r
-                      ),
-                    }))
-                  }
-                  className={INPUT_CLASS}
-                />
-              </label>
-            </div>
-          ) : (
+            );
+          }
+
+          return (
             <AccordionCard
               key={rit.id}
               title={rit.title}
               subtitle={rit.subtitle}
+              badges={
+                primaryVersion.formula.trim()
+                  ? [
+                      {
+                        label: primaryVersion.label || 'Base',
+                        value: primaryVersion.formula,
+                      },
+                    ]
+                  : undefined
+              }
+              trailing={
+                primaryVersion.formula.trim() ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRollRitual(rit.title, primaryVersion);
+                    }}
+                    className="rounded border border-purple-500/80 bg-purple-600/20 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-purple-200 transition-colors hover:bg-purple-600 hover:text-white"
+                  >
+                    Rolar
+                  </button>
+                ) : undefined
+              }
             >
               <RichTextDescription text={rit.description} />
+
+              {extraVersions.length > 0 && (
+                <div className="mt-3 space-y-1.5 border-t border-zinc-800 pt-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                    Versões adicionais
+                  </div>
+                  {extraVersions.map((ver) => (
+                    <div
+                      key={ver.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs font-semibold text-zinc-200">
+                          {ver.label}
+                        </span>
+                        <span className="ml-2 font-mono text-xs text-purple-300">
+                          {ver.formula || 'Sem fórmula'}
+                        </span>
+                      </div>
+                      {ver.formula.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => onRollRitual(rit.title, ver)}
+                          className="rounded border border-purple-500/70 bg-purple-600/20 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-purple-200 hover:bg-purple-600 hover:text-white"
+                        >
+                          Rolar
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </AccordionCard>
-          )
-        )}
+          );
+        })}
     </div>
   );
 }

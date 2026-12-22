@@ -18,7 +18,20 @@ import { INITIAL_TAB } from './mocks/characterMock';
 import { CharactersHubPage } from './pages/CharactersHubPage';
 import { CreateCharacterPage } from './pages/CreateCharacterPage';
 import { LandingPage } from './pages/LandingPage';
-import { DEFAULT_EXTRAS, type EntryModalType } from './types/sheet';
+import { RollPopup } from './components/sheet/RollPopup';
+import type { CharacterMock, RitualVersion } from './mocks/characterMock';
+import {
+  DEFAULT_EXTRAS,
+  type EntryModalType,
+  type RollPopupEntry,
+} from './types/sheet';
+import {
+  DiceParseError,
+  applyCritMultiplier,
+  getNaturalDieForCrit,
+  parseCritConfig,
+  rollDiceExpression,
+} from './utils/dice';
 
 type AppView = 'landing' | 'sheets' | 'create' | 'sheet';
 
@@ -45,6 +58,89 @@ export function App() {
   const [view, setView] = useState<AppView>('landing');
   const [editMode, setEditMode] = useState(false);
   const [modalOpen, setModalOpen] = useState<EntryModalType | null>(null);
+
+  const [rollCurrent, setRollCurrent] = useState<RollPopupEntry | null>(null);
+  const [rollHistory, setRollHistory] = useState<RollPopupEntry[]>([]);
+
+  function pushRoll(entry: RollPopupEntry) {
+    setRollCurrent(entry);
+    setRollHistory((prev) => [entry, ...prev].slice(0, 15));
+  }
+
+  function handleRollFree(expression: string): string | null {
+    try {
+      const result = rollDiceExpression(expression);
+      pushRoll({
+        id: `roll-${Date.now()}`,
+        kind: 'free',
+        title: 'Rolagem livre',
+        subtitle: result.expression,
+        damageTotal: result.total,
+        damageRoll: result,
+        timestamp: Date.now(),
+      });
+      return null;
+    } catch (err) {
+      return err instanceof DiceParseError ? err.message : 'Erro ao rolar dados.';
+    }
+  }
+
+  function handleRollAttack(atk: CharacterMock['attacks'][number]) {
+    try {
+      const attackExpr = atk.attackFormula?.trim() || '1d20';
+      const attackRoll = rollDiceExpression(attackExpr);
+      const damageRoll = rollDiceExpression(atk.damage);
+      const critCfg = parseCritConfig(atk.crit, atk.critMargin, atk.critMultiplier);
+      const naturalDie = getNaturalDieForCrit(attackRoll);
+      const isCrit =
+        critCfg.multiplier > 1 &&
+        naturalDie !== null &&
+        naturalDie >= critCfg.margin;
+
+      const finalDamage = isCrit
+        ? applyCritMultiplier(damageRoll.total, critCfg.multiplier)
+        : damageRoll.total;
+
+      pushRoll({
+        id: `roll-${Date.now()}`,
+        kind: 'attack',
+        title: atk.name,
+        attackTotal: attackRoll.total,
+        naturalDie,
+        isCrit,
+        critMargin: critCfg.margin,
+        critMultiplier: critCfg.multiplier,
+        baseDamage: damageRoll.total,
+        damageTotal: finalDamage,
+        attackRoll,
+        damageRoll,
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      const msg =
+        err instanceof DiceParseError ? err.message : 'Fórmula de ataque inválida.';
+      window.alert(`${atk.name}: ${msg}`);
+    }
+  }
+
+  function handleRollRitual(ritualTitle: string, version: RitualVersion) {
+    try {
+      const damageRoll = rollDiceExpression(version.formula);
+      pushRoll({
+        id: `roll-${Date.now()}`,
+        kind: 'ritual',
+        title: ritualTitle,
+        subtitle: `${version.label} • ${version.formula}`,
+        damageTotal: damageRoll.total,
+        damageRoll,
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      const msg =
+        err instanceof DiceParseError ? err.message : 'Fórmula do ritual inválida.';
+      window.alert(`${ritualTitle}: ${msg}`);
+    }
+  }
 
   function handleSelectCharacter(id: string) {
     if (!selectCharacter(id)) return;
@@ -119,14 +215,8 @@ export function App() {
         editMode={editMode}
         onUpdateSheet={updateActiveSheet}
         onOpenNew={() => setModalOpen('ataque')}
-      />
-    ),
-    habilidades: (
-      <HabilidadesTab
-        char={char}
-        editMode={editMode}
-        onUpdateSheet={updateActiveSheet}
-        onOpenNew={() => setModalOpen('habilidade')}
+        onRollAttack={handleRollAttack}
+        onRollFree={handleRollFree}
       />
     ),
     rituais: (
@@ -135,6 +225,15 @@ export function App() {
         editMode={editMode}
         onUpdateSheet={updateActiveSheet}
         onOpenNew={() => setModalOpen('ritual')}
+        onRollRitual={handleRollRitual}
+      />
+    ),
+    habilidades: (
+      <HabilidadesTab
+        char={char}
+        editMode={editMode}
+        onUpdateSheet={updateActiveSheet}
+        onOpenNew={() => setModalOpen('habilidade')}
       />
     ),
     inventario: (
@@ -203,6 +302,12 @@ export function App() {
       />
 
       {deleteModal}
+      <RollPopup
+        current={rollCurrent}
+        history={rollHistory}
+        onSelectHistory={setRollCurrent}
+        onClose={() => setRollCurrent(null)}
+      />
     </>
   );
 }

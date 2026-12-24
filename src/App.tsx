@@ -10,6 +10,8 @@ import {
   InventarioTab,
   RituaisTab,
 } from './components/sheet/SheetTabs';
+import { AuthBar } from './components/auth/AuthBar';
+import { useAuth } from './hooks/useAuth';
 import { SkillsPanel } from './components/sheet/SkillsPanel';
 import { SheetShell, type SheetTab } from './components/SheetShell';
 import type { SheetManualDraft } from './engine/types';
@@ -37,6 +39,16 @@ type AppView = 'landing' | 'sheets' | 'create' | 'sheet';
 
 export function App() {
   const {
+    user,
+    authLoading,
+    authError,
+    isSupabaseConfigured,
+    signInWithGoogle,
+    signOut,
+    clearAuthError,
+  } = useAuth();
+
+  const {
     activeRecord,
     summaries,
     deleteTarget,
@@ -53,7 +65,13 @@ export function App() {
     addSkill,
     removeSkill,
     createEntry,
-  } = useCharacters();
+    syncStatus,
+    syncError,
+    localImportCount,
+    importLocalCharacters,
+    dismissLocalImport,
+    retrySync,
+  } = useCharacters(user, authLoading);
 
   const [view, setView] = useState<AppView>('landing');
   const [editMode, setEditMode] = useState(false);
@@ -170,29 +188,65 @@ export function App() {
     />
   );
 
+  const authBar = (
+    <AuthBar
+      user={user}
+      authLoading={authLoading}
+      authError={authError}
+      isSupabaseConfigured={isSupabaseConfigured}
+      syncStatus={syncStatus}
+      syncError={syncError}
+      localImportCount={localImportCount}
+      onSignIn={signInWithGoogle}
+      onSignOut={signOut}
+      onImportLocal={importLocalCharacters}
+      onDismissImport={dismissLocalImport}
+      onRetrySync={retrySync}
+      onClearAuthError={clearAuthError}
+    />
+  );
+
+  if (authLoading || syncStatus === 'loading') {
+    return (
+      <>
+        {authBar}
+        <div className="flex min-h-[calc(100vh-37px)] items-center justify-center bg-[#0d0d10] text-sm text-zinc-400">
+          Sincronizando suas fichas...
+        </div>
+      </>
+    );
+  }
+
   if (view === 'landing') {
     return (
-      <LandingPage
-        characters={summaries}
-        onStartCreate={() => setView('create')}
-        onOpenCharacters={() => setView('sheets')}
-        onSelectCharacter={handleSelectCharacter}
-      />
+      <>
+        {authBar}
+        <LandingPage
+          characters={summaries}
+          onStartCreate={() => setView('create')}
+          onOpenCharacters={() => setView('sheets')}
+          onSelectCharacter={handleSelectCharacter}
+        />
+      </>
     );
   }
 
   if (view === 'create') {
     return (
-      <CreateCharacterPage
-        onCancel={() => setView('sheets')}
-        onCreate={handleCreateCharacter}
-      />
+      <>
+        {authBar}
+        <CreateCharacterPage
+          onCancel={() => setView('sheets')}
+          onCreate={handleCreateCharacter}
+        />
+      </>
     );
   }
 
   if (view === 'sheets' || !activeRecord) {
     return (
       <>
+        {authBar}
         <CharactersHubPage
           characters={summaries}
           onBackLanding={() => setView('landing')}
@@ -255,6 +309,7 @@ export function App() {
 
   return (
     <>
+      {authBar}
       <SheetShell
         header={
           <SheetHeader

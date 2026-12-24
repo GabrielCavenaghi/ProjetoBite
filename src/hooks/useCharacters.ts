@@ -1,7 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import type { AttributeKey } from '../components/AttributeWheel';
 import type { SheetManualDraft } from '../engine/types';
 import { CHARACTER_MOCK, type CharacterMock } from '../mocks/characterMock';
+import {
+  deleteCharacterRemote,
+  listCharactersRemote,
+  upsertCharacterRemote,
+  upsertCharactersBatchRemote,
+} from '../services/charactersRepo';
 import {
   DEFAULT_EXTRAS,
   type ArmagedomExtras,
@@ -9,10 +16,28 @@ import {
   type NewEntryPayload,
   type StoredCharacter,
 } from '../types/sheet';
-import { loadInitialCharacters, saveCharacters } from '../utils/sheetHelpers';
-import { formatCritLabel, parseCritConfig} from '../utils/dice'
+import { formatCritLabel, parseCritConfig } from '../utils/dice';
+import {
+  loadInitialCharacters,
+  readStoredLocalCharacters,
+  saveCharacters,
+} from '../utils/sheetHelpers';
 
-export function useCharacters() {
+export type SyncStatus = 'local' | 'loading' | 'saving' | 'saved' | 'error';
+type DataSource = 'local' | 'cloud-loading' | 'cloud' | 'cloud-error';
+
+const SAVE_DEBOUNCE_MS = 600;
+
+function serializeRecord(rec: StoredCharacter): string {
+  return JSON.stringify({
+    sheet: rec.sheet,
+    armagedom: { ...DEFAULT_EXTRAS, ...rec.armagedom },
+  });
+}
+
+export function useCharacters(user: User | null, authLoading: boolean) {
+  const userId = user?.id ?? null;
+
   const [records, setRecords] = useState<StoredCharacter[]>(
     loadInitialCharacters
   );
@@ -21,9 +46,188 @@ export function useCharacters() {
   );
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(null);
+  const [dataSource, setDataSource] = useState<DataSource>('local');
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [localImportCount, setLocalImportCount] = useState(0);
+  const [reloadTrigger, setReloadTrigger] = useState(0);
+
+  const syncedSnapshotsRef = useRef(new Map<string, string>());
+  const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const inFlightRef = useRef(0);
+  const sessionEpochRef = useRef(0);
+
+  // Ajusta o estado quando o usuário loga/desloga (evita setState síncrono em effect)
+  if (!authLoading && userId !== trackedUserId) {
+    setTrackedUserId(userId);
+    setDeleteTargetId(null);
+    setSyncError(null);
+
+    if (!userId) {
+      const localRecords = loadInitialCharacters();
+      setRecords(localRecords);
+      setActiveId(localRecords[0]?.id ?? '');
+      setDataSource('local');
+      setLoadedUserId(null);
+      setLocalImportCount(0);
+      setSyncStatus('local');
+    } else {
+      setDataSource('cloud-loading');
+      setLoadedUserId(null);
+      setLocalImportCount(0);
+      setSyncStatus('loading');
+    }
+  }
+
   useEffect(() => {
+    return () => {
+      Object.values(timersRef.current).forEach((timer) => clearTimeout(timer));
+      timersRef.current = {};
+    };
+  }, []);
+
+  // Carrega dados da nuvem ao logar e limpa timers pendentes ao trocar sessão
+  useEffect(() => {
+    if (authLoading) return;
+
+    sessionEpochRef.current += 1;
+    const epoch = sessionEpochRef.current;
+    let cancelled = false;
+
+    Object.values(timersRef.current).forEach((timer) => clearTimeout(timer));
+    timersRef.current = {};
+    syncedSnapshotsRef.current.clear();
+    inFlightRef.current = 0;
+
+    if (!userId) return;
+
+    listCharactersRemote(userId)
+      .then((cloudRecords) => {
+        if (cancelled || sessionEpochRef.current !== epoch) return;
+
+        cloudRecords.forEach((rec) => {
+          syncedSnapshotsRef.current.set(rec.id, serializeRecord(rec));
+        });
+
+        setRecords(cloudRecords);
+        setActiveId((prev) =>
+          cloudRecords.some((r) => r.id === prev)
+            ? prev
+            : cloudRecords[0]?.id ?? ''
+        );
+        setDeleteTargetId(null);
+        setLoadedUserId(userId);
+        setDataSource('cloud');
+        setSyncStatus('saved');
+
+        const localChars = readStoredLocalCharacters();
+        const missingLocally = localChars.filter(
+          (c) => !cloudRecords.some((r) => r.id === c.id)
+        );
+        setLocalImportCount(missingLocally.length);
+      })
+      .catch((err: unknown) => {
+        if (cancelled || sessionEpochRef.current !== epoch) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Erro desconhecido ao carregar fichas.';
+        setSyncError(msg);
+        setSyncStatus('error');
+        setDataSource('cloud-error');
+        setLoadedUserId(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, authLoading, reloadTrigger]);
+
+  // Salva no localStorage apenas quando deslogado
+  useEffect(() => {
+    if (authLoading || userId || dataSource !== 'local') return;
     saveCharacters(records);
-  }, [records]);
+  }, [records, authLoading, userId, dataSource]);
+
+  // Salva automaticamente no Supabase com debounce por ficha
+  useEffect(() => {
+    if (
+      authLoading ||
+      !userId ||
+      dataSource !== 'cloud' ||
+      loadedUserId !== userId
+    ) {
+      return;
+    }
+
+    const epoch = sessionEpochRef.current;
+    let hasDirty = false;
+
+    records.forEach((rec) => {
+      const snapshot = serializeRecord(rec);
+      const lastSynced = syncedSnapshotsRef.current.get(rec.id);
+      if (lastSynced === snapshot) {
+        if (timersRef.current[rec.id]) {
+          clearTimeout(timersRef.current[rec.id]);
+          delete timersRef.current[rec.id];
+        }
+        return;
+      }
+
+      hasDirty = true;
+      if (timersRef.current[rec.id]) {
+        clearTimeout(timersRef.current[rec.id]);
+      }
+
+      timersRef.current[rec.id] = setTimeout(() => {
+        delete timersRef.current[rec.id];
+        if (sessionEpochRef.current !== epoch) return;
+
+        inFlightRef.current += 1;
+
+        upsertCharacterRemote(userId, rec)
+          .then(() => {
+            if (sessionEpochRef.current !== epoch) return;
+            syncedSnapshotsRef.current.set(rec.id, snapshot);
+            setSyncError(null);
+            inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+            if (
+              inFlightRef.current === 0 &&
+              Object.keys(timersRef.current).length === 0
+            ) {
+              setSyncStatus('saved');
+            }
+          })
+          .catch((err: unknown) => {
+            if (sessionEpochRef.current !== epoch) return;
+            inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+            setSyncError(
+              err instanceof Error ? err.message : 'Falha ao salvar na nuvem.'
+            );
+            setSyncStatus('error');
+          });
+      }, SAVE_DEBOUNCE_MS);
+    });
+
+    if (
+      !hasDirty &&
+      inFlightRef.current === 0 &&
+      Object.keys(timersRef.current).length === 0
+    ) {
+      const settleTimer = setTimeout(() => {
+        if (
+          sessionEpochRef.current === epoch &&
+          inFlightRef.current === 0 &&
+          Object.keys(timersRef.current).length === 0
+        ) {
+          setSyncStatus((prev) => (prev === 'saving' ? 'saved' : prev));
+        }
+      }, 0);
+      return () => clearTimeout(settleTimer);
+    }
+  }, [records, authLoading, userId, dataSource, loadedUserId]);
 
   const activeRecord = records.find((r) => r.id === activeId) ?? records[0];
   const deleteTarget = deleteTargetId
@@ -40,6 +244,115 @@ export function useCharacters() {
     nex: r.sheet.nex,
   }));
 
+  function markCloudDirty() {
+    if (userId && dataSource === 'cloud' && loadedUserId === userId) {
+      setSyncStatus('saving');
+    }
+  }
+
+  async function importLocalCharacters() {
+    if (!userId || dataSource !== 'cloud') return;
+
+    const localChars = readStoredLocalCharacters();
+    const toImport = localChars.filter(
+      (c) => !records.some((r) => r.id === c.id)
+    );
+
+    if (toImport.length === 0) {
+      setLocalImportCount(0);
+      return;
+    }
+
+    const epoch = sessionEpochRef.current;
+    inFlightRef.current += 1;
+    setSyncStatus('saving');
+    setSyncError(null);
+
+    try {
+      await upsertCharactersBatchRemote(userId, toImport);
+      if (sessionEpochRef.current !== epoch) return;
+      toImport.forEach((rec) => {
+        syncedSnapshotsRef.current.set(rec.id, serializeRecord(rec));
+      });
+      setRecords((prev) => [...toImport, ...prev]);
+      setActiveId((prev) => prev || toImport[0].id);
+      setLocalImportCount(0);
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (
+        inFlightRef.current === 0 &&
+        Object.keys(timersRef.current).length === 0
+      ) {
+        setSyncStatus('saved');
+      }
+    } catch (err: unknown) {
+      if (sessionEpochRef.current !== epoch) return;
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      setSyncError(
+        err instanceof Error ? err.message : 'Erro ao importar fichas locais.'
+      );
+      setSyncStatus('error');
+    }
+  }
+
+  function dismissLocalImport() {
+    setLocalImportCount(0);
+  }
+
+  async function retrySync() {
+    if (!userId) return;
+
+    if (dataSource === 'cloud-error') {
+      setDataSource('cloud-loading');
+      setSyncStatus('loading');
+      setSyncError(null);
+      setReloadTrigger((n) => n + 1);
+      return;
+    }
+
+    const dirty = records.filter(
+      (rec) => syncedSnapshotsRef.current.get(rec.id) !== serializeRecord(rec)
+    );
+
+    if (dirty.length === 0) {
+      setSyncError(null);
+      setSyncStatus('saved');
+      return;
+    }
+
+    dirty.forEach((rec) => {
+      if (timersRef.current[rec.id]) {
+        clearTimeout(timersRef.current[rec.id]);
+        delete timersRef.current[rec.id];
+      }
+    });
+
+    const epoch = sessionEpochRef.current;
+    inFlightRef.current += 1;
+    setSyncStatus('saving');
+    setSyncError(null);
+    try {
+      await upsertCharactersBatchRemote(userId, dirty);
+      if (sessionEpochRef.current !== epoch) return;
+      dirty.forEach((rec) => {
+        syncedSnapshotsRef.current.set(rec.id, serializeRecord(rec));
+      });
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (
+        inFlightRef.current === 0 &&
+        Object.keys(timersRef.current).length === 0
+      ) {
+        setSyncStatus('saved');
+      }
+    } catch (err: unknown) {
+      if (sessionEpochRef.current !== epoch) return;
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      setSyncError(
+        err instanceof Error ? err.message : 'Falha ao sincronizar.'
+      );
+      setSyncStatus('error');
+    }
+  }
+
   function selectCharacter(id: string) {
     if (!records.some((r) => r.id === id)) return false;
     setActiveId(id);
@@ -49,6 +362,7 @@ export function useCharacters() {
   function updateActiveSheet(updater: (prev: CharacterMock) => CharacterMock) {
     if (!activeRecord) return;
     const targetId = activeRecord.id;
+    markCloudDirty();
     setRecords((prev) =>
       prev.map((rec) =>
         rec.id === targetId ? { ...rec, sheet: updater(rec.sheet) } : rec
@@ -59,6 +373,7 @@ export function useCharacters() {
   function updateExtras(patch: Partial<ArmagedomExtras>) {
     if (!activeRecord) return;
     const targetId = activeRecord.id;
+    markCloudDirty();
     setRecords((prev) =>
       prev.map((rec) =>
         rec.id === targetId
@@ -120,6 +435,7 @@ export function useCharacters() {
       inventory: [],
     };
 
+    markCloudDirty();
     setRecords((prev) => [
       {
         id,
@@ -134,8 +450,15 @@ export function useCharacters() {
   function confirmDelete(): { deletedActive: boolean } {
     if (!deleteTargetId) return { deletedActive: false };
 
-    const remaining = records.filter((r) => r.id !== deleteTargetId);
-    const deletedActive = activeRecord?.id === deleteTargetId;
+    const targetId = deleteTargetId;
+    const remaining = records.filter((r) => r.id !== targetId);
+    const deletedActive = activeRecord?.id === targetId;
+
+    if (timersRef.current[targetId]) {
+      clearTimeout(timersRef.current[targetId]);
+      delete timersRef.current[targetId];
+    }
+    syncedSnapshotsRef.current.delete(targetId);
 
     setRecords(remaining);
     setDeleteTargetId(null);
@@ -143,6 +466,35 @@ export function useCharacters() {
     if (deletedActive) {
       setActiveId(remaining[0]?.id ?? '');
     }
+
+    if (userId && dataSource === 'cloud') {
+      const epoch = sessionEpochRef.current;
+      inFlightRef.current += 1;
+      setSyncStatus('saving');
+      deleteCharacterRemote(userId, targetId)
+        .then(() => {
+          if (sessionEpochRef.current !== epoch) return;
+          setSyncError(null);
+          inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          if (
+            inFlightRef.current === 0 &&
+            Object.keys(timersRef.current).length === 0
+          ) {
+            setSyncStatus('saved');
+          }
+        })
+        .catch((err: unknown) => {
+          if (sessionEpochRef.current !== epoch) return;
+          inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          setSyncError(
+            err instanceof Error
+              ? err.message
+              : 'Erro ao deletar ficha na nuvem.'
+          );
+          setSyncStatus('error');
+        });
+    }
+
     return { deletedActive };
   }
 
@@ -221,51 +573,51 @@ export function useCharacters() {
         ],
       }));
     } else if (type === 'ritual') {
-  const firstFormula = (payload.ritualFormula ?? '').trim();
-  updateActiveSheet((prev) => ({
-    ...prev,
-    rituals: [
-      ...prev.rituals,
-      {
-        id: `rit-${Date.now()}`,
-        title,
-        subtitle: payload.subtitle.trim() || `DT ${currentDt}`,
-        description: desc,
-        versions: [
+      const firstFormula = (payload.ritualFormula ?? '').trim();
+      updateActiveSheet((prev) => ({
+        ...prev,
+        rituals: [
+          ...prev.rituals,
           {
-            id: `ver-${Date.now()}`,
-            label: 'Base',
-            formula: firstFormula,
+            id: `rit-${Date.now()}`,
+            title,
+            subtitle: payload.subtitle.trim() || `DT ${currentDt}`,
+            description: desc,
+            versions: [
+              {
+                id: `ver-${Date.now()}`,
+                label: 'Base',
+                formula: firstFormula,
+              },
+            ],
           },
         ],
-      },
-    ],
-  }));
-        } else if (type === 'ataque') {
-        const marginNum = payload.critMargin?.trim()
-            ? Number(payload.critMargin.replace(',', '.'))
-            : undefined;
-        const multNum = payload.critMultiplier?.trim()
-            ? Number(payload.critMultiplier.replace(',', '.'))
-            : undefined;
-        const critCfg = parseCritConfig(payload.crit, marginNum, multNum);
+      }));
+    } else if (type === 'ataque') {
+      const marginNum = payload.critMargin?.trim()
+        ? Number(payload.critMargin.replace(',', '.'))
+        : undefined;
+      const multNum = payload.critMultiplier?.trim()
+        ? Number(payload.critMultiplier.replace(',', '.'))
+        : undefined;
+      const critCfg = parseCritConfig(payload.crit, marginNum, multNum);
 
-        updateActiveSheet((prev) => ({
-            ...prev,
-            attacks: [
-            ...prev.attacks,
-            {
-                id: `atk-${Date.now()}`,
-                name: title,
-                damage: payload.damage.trim() || '1d8',
-                crit: formatCritLabel(critCfg),
-                critMargin: critCfg.multiplier > 1 ? critCfg.margin : 20,
-                critMultiplier: critCfg.multiplier,
-                attackFormula: (payload.attackFormula ?? '').trim() || '1d20',
-                details: desc,
-            },
-            ],
-        }));
+      updateActiveSheet((prev) => ({
+        ...prev,
+        attacks: [
+          ...prev.attacks,
+          {
+            id: `atk-${Date.now()}`,
+            name: title,
+            damage: payload.damage.trim() || '1d8',
+            crit: formatCritLabel(critCfg),
+            critMargin: critCfg.multiplier > 1 ? critCfg.margin : 20,
+            critMultiplier: critCfg.multiplier,
+            attackFormula: (payload.attackFormula ?? '').trim() || '1d20',
+            details: desc,
+          },
+        ],
+      }));
     } else if (type === 'item') {
       updateActiveSheet((prev) => ({
         ...prev,
@@ -301,5 +653,11 @@ export function useCharacters() {
     addSkill,
     removeSkill,
     createEntry,
+    syncStatus,
+    syncError,
+    localImportCount,
+    importLocalCharacters,
+    dismissLocalImport,
+    retrySync,
   };
 }

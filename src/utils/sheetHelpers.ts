@@ -57,3 +57,14 @@ export function saveCharacters(records: StoredCharacter[]): void {
     // Ignora falha de quota em modo privado
   }
 }
+
+export function readStoredLocalCharacters(): StoredCharacter[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw === null) return [];
+    const parsed = JSON.parse(raw) as StoredCharacter[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
